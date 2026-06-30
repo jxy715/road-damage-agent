@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>泛化路面损伤检测智能体 | AI4S大作业</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 max-w-6xl mx-auto p-6">
+    <h1 class="text-2xl font-bold text-center mb-6">泛化路面损伤检测智能体（边缘场景识别+CV模型矫正）</h1>
+    <!-- 1.图片上传区 -->
+    <div class="bg-white p-4 rounded shadow mb-4">
+        <h3 class="font-semibold mb-2">上传路面图片（支持逆光/阴影/积水/暗光边缘场景图）</h3>
+        <input type="file" id="imgUpload" accept="image/*" class="mb-3">
+        <img id="oriImg" class="max-h-60 hidden border">
+        <button onclick="runAgent()" class="bg-blue-600 text-white px-4 py-2 rounded">启动智能体全自动分析</button>
+    </div>
+    <!-- 2.智能体工作流输出区 -->
+    <div class="grid grid-cols-2 gap-4">
+        <div class="bg-white p-4 rounded shadow">
+            <h3 class="font-semibold mb-2">1.边缘图像预处理结果</h3>
+            <div id="preProcessRes" class="text-sm whitespace-pre-wrap min-h-[200px]"></div>
+        </div>
+        <div class="bg-white p-4 rounded shadow">
+            <h3 class="font-semibold mb-2">2.Qwen-VL病害识别结果</h3>
+            <div id="vlRes" class="text-sm whitespace-pre-wrap min-h-[200px]"></div>
+        </div>
+        <div class="bg-white p-4 rounded shadow">
+            <h3 class="font-semibold mb-2">3.知识库病害分级评定（依据JTG H20）</h3>
+            <div id="gradeRes" class="text-sm whitespace-pre-wrap min-h-[200px]"></div>
+        </div>
+        <div class="bg-white p-4 rounded shadow">
+            <h3 class="font-semibold mb-2">4.核心：传统CV模型矫正优化方案（本题要求）</h3>
+            <div id="cvFixRes" class="text-sm whitespace-pre-wrap min-h-[200px]"></div>
+        </div>
+    </div>
+    <div class="bg-white p-4 rounded shadow mt-4">
+        <h3 class="font-semibold mb-2">5.完整路面检测报告+养护建议</h3>
+        <div id="reportRes" class="text-sm whitespace-pre-wrap min-h-[200px]"></div>
+    </div>
+
+    <script>
+        // ===================== 智能体核心配置区（填入你的阿里云sk密钥）
+        const API_KEY = "sk-044888ec31b945c780acd88740d04d1b";
+        const QWEN_PLUS_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation";
+        const QWEN_VL_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+        let base64Img = "";
+
+        // 内置RAG路面工程知识库
+        const roadKnowledge = `
+【路面病害国标知识库 JTG H20】
+1.裂缝类：横向裂缝、纵向裂缝、网状龟裂；裂缝宽度<2mm轻度，2-5mm中度，>5mm重度
+2.坑槽类：坑槽面积<0.04㎡轻度，0.04-0.1㎡中度，>0.1㎡重度
+3.边缘场景定义：逆光强光、路面积水反光、树荫大面积阴影、傍晚/隧道低光照、薄积雪覆盖都属于边缘难识别样本
+4.传统CV(YOLO/CNN)路面检测常见缺陷：只对晴天均匀光照图片效果好；逆光下病害被高光淹没漏检；阴影内小裂缝完全识别不到；积水反光区域坑槽全部漏检；小尺寸病害普遍漏检
+5.CV模型矫正方向：扩充边缘场景数据集、增加亮度抖动/阴影模拟/反光模拟的数据增强、针对小病害做多尺度训练
+`;
+
+        // 图片转base64上传监听
+        document.getElementById('imgUpload').addEventListener('change',async function(e){
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            reader.onload = ev=>{
+                base64Img = ev.target.result;
+                document.getElementById('oriImg').src = base64Img;
+                document.getElementById('oriImg').classList.remove('hidden');
+            }
+            reader.readAsDataURL(file);
+        })
+
+        // 智能体完整自动化工作流主入口
+        async function runAgent(){
+            if(!base64Img){alert("请先上传路面图片");return;}
+            document.querySelectorAll('div[class*="Res"]').forEach(el=>el.innerText="智能体推理中...");
+
+            // 步骤1：边缘场景判别 + 图像预处理工具调用
+            const prePrompt = `你是路面损伤智能体第一步：判断这张路面图片是否属于【逆光/阴影/积水/暗光】边缘场景，给出预处理操作方案`;
+            const preRes = await callQwenText(prePrompt);
+            document.getElementById('preProcessRes').innerText = preRes;
+
+            // 步骤2：调用Qwen-VL多模态视觉识别路面病害
+            const vlRes = await callQwenVL(base64Img);
+            document.getElementById('vlRes').innerText = vlRes;
+
+            // 步骤3：RAG知识库匹配国标，病害轻重分级
+            const gradePrompt = `结合下面路面国标知识库内容，对识别出的路面病害做轻/中/重分级评定：${roadKnowledge}\n病害识别内容：${vlRes}`;
+            const gradeRes = await callQwenText(gradePrompt);
+            document.getElementById('gradeRes').innerText = gradeRes;
+
+            // 步骤4：核心功能，输出CV视觉模型矫正方案（贴合题目要求）
+            const cvPrompt = `基于这张边缘路面图片的识别结果，分析传统YOLO/CNN路面检测模型在这里会出现哪些漏检、误检问题，输出完整的CV模型矫正优化方案：${roadKnowledge}\n图片病害信息：${vlRes}`;
+            const cvRes = await callQwenText(cvPrompt);
+            document.getElementById('cvFixRes').innerText = cvRes;
+
+            // 步骤5：整合全流程，输出正式检测报告与养护方案
+            const reportPrompt = `整合前面全部内容，输出一份正式的公路路面损伤检测完整报告，附带路面养护施工建议`;
+            const reportRes = await callQwenText(reportPrompt);
+            document.getElementById('reportRes').innerText = reportRes;
+        }
+
+        // 封装调用 qwen3.7-plus 文本大模型
+        async function callQwenText(prompt){
+            const res = await fetch(QWEN_PLUS_URL,{
+                method:"POST",
+                headers:{"Authorization":`Bearer ${API_KEY}`,"Content-Type":"application/json"},
+                body:JSON.stringify({model:"qwen3.7-plus",input:{messages:[{"role":"user","content":prompt}]}})
+            })
+            const data = await res.json();
+            return data.output.choices[0].message.content;
+        }
+
+        // 封装调用 qwen-vl 视觉大模型
+        async function callQwenVL(imgBase64){
+            const res = await fetch(QWEN_VL_URL,{
+                method:"POST",
+                headers:{"Authorization":`Bearer ${API_KEY}`,"Content-Type":"application/json"},
+                body:JSON.stringify({
+                    model:"qwen-vl",
+                    input:{
+                        messages:[{
+                            "role":"user",
+                            "content":[
+                                {"type":"text","text":"仔细识别这张路面图片，找出所有路面损伤：裂缝、坑槽、龟裂、沉陷、修补破损，逐一列出病害位置、病害类型、预估尺寸"},
+                                {"type":"image_url","image_url":{"url":imgBase64Img}}
+                            ]
+                        }]
+                    }
+                })
+            })
+            const data = await res.json();
+            return data.output.choices[0].message.content;
+        }
+    </script>
+</body>
+</html>
